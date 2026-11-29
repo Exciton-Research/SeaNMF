@@ -1,51 +1,32 @@
-'''
-Visualize Topics
-'''
+"""Compatibility entry point for pre-tokenized input and original file formats."""
+
 import argparse
 
-from utils import *
+from seanmf.data import prepare_documents, read_text, write_prepared
 
-parser = argparse.ArgumentParser()
-parser.add_argument('--text_file', default='data/data.txt', help='input text file')
-parser.add_argument('--corpus_file', default='data/doc_term_mat.txt', help='term document matrix file')
-parser.add_argument('--vocab_file', default='data/vocab.txt', help='vocab file')
-parser.add_argument('--vocab_max_size', type=int, default=10000, help='maximum vocabulary size')
-parser.add_argument('--vocab_min_count', type=int, default=3, help='minimum frequency of the words')
-args = parser.parse_args()
 
-# create vocabulary
-print('create vocab')
-vocab = {}
-fp = open(args.text_file, 'r')
-for line in fp:
-    arr = re.split('\s', line[:-1])
-    for wd in arr:
-        try:
-            vocab[wd] += 1
-        except:
-            vocab[wd] = 1
-fp.close()
-vocab_arr = [[wd, vocab[wd]] for wd in vocab if vocab[wd] > args.vocab_min_count]
-vocab_arr = sorted(vocab_arr, key=lambda k: k[1])[::-1]
-vocab_arr = vocab_arr[:args.vocab_max_size]
-vocab_arr = sorted(vocab_arr)
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--text_file", default="data/data.txt")
+    parser.add_argument("--corpus_file", default="data/doc_term_mat.txt")
+    parser.add_argument("--vocab_file", default="data/vocab.txt")
+    parser.add_argument("--vocab_max_size", type=int, default=10000)
+    parser.add_argument("--vocab_min_count", type=int, default=3,
+                        help="keep words occurring strictly more than this count (legacy behavior)")
+    args = parser.parse_args(argv)
+    try:
+        if args.vocab_min_count < 0:
+            raise ValueError("vocab_min_count must be nonnegative")
+        docs, vocabulary, counts = prepare_documents(
+            read_text(args.text_file), min_count=args.vocab_min_count + 1,
+            max_features=args.vocab_max_size, tokenized=True,
+        )
+        write_prepared(docs, vocabulary, counts, args.corpus_file, args.vocab_file)
+    except (OSError, ValueError) as exc:
+        parser.error(str(exc))
+    print(f"Prepared {len(docs)} documents and {len(vocabulary)} words")
+    return 0
 
-fout = open(args.vocab_file, 'w')
-for itm in vocab_arr:
-    itm[1] = str(itm[1])
-    fout.write(' '.join(itm)+'\n')
-fout.close()
 
-# vocabulary to id
-vocab2id = {itm[1][0]: itm[0] for itm in enumerate(vocab_arr)}
-print('create document term matrix')
-data_arr = []
-fp = open(args.text_file, 'r')
-fout = open(args.corpus_file, 'w')
-for line in fp:
-    arr = re.split('\s', line[:-1])
-    arr = [str(vocab2id[wd]) for wd in arr if wd in vocab2id]
-    sen = ' '.join(arr)
-    fout.write(sen+'\n')
-fp.close()
-fout.close()
+if __name__ == "__main__":
+    raise SystemExit(main())

@@ -1,26 +1,193 @@
 # SeaNMF
 
-This the implementation of the paper
-- [Tian Shi](http://life-tp.com/Tian_Shi/), Kyeongpil Kang, [Jaegul Choo](https://sites.google.com/site/jaegulchoo/) and [Chandan K. Reddy](http://people.cs.vt.edu/~reddy/), "Short-Text Topic Modeling via Non-negative Matrix Factorization Enriched with Local Word-Context Correlations", In Proceedings of the International Conference on World Wide Web (WWW), Lyon, France, April 2018. [PDF](http://dmkd.cs.vt.edu/papers/WWW18.pdf)
+Find topics in short texts with semantic-assisted nonnegative matrix factorization.
+Give SeaNMF a text file with one document per line; it prepares the text, trains
+the model, and saves readable topics in one command.
 
-## Requirements
+## Install and try it
 
-- Python 3.5.2
-- argparse
+Requires **Python 3.10 or newer**. NumPy is the only runtime dependency and is
+installed automatically. No GPU, language model, or tokenizer download is needed.
 
-## usage:
+Install directly from this repository:
 
-#### Data Process
-- Tokenize with [NLTK](https://www.nltk.org/), [SpaCy](https://spacy.io/) or [CoreNLP](https://stanfordnlp.github.io/CoreNLP/)
-- Remove special characters.
-- Remove stop-words.
-- Edit the argument of ``` data_process.py ```
-- Run ```python3 data_process.py``` to prepare the document-term matrix and vocabulary.
+```sh
+python -m pip install "git+https://github.com/Exciton-Research/SeaNMF.git"
+seanmf demo
+```
 
-#### Train
+Or, from a downloaded or cloned copy:
 
-- Run ```python3 train.py --help``` to see the full list of options.
+```sh
+python -m pip install .
+seanmf demo
+```
 
-#### Evaluation
+The bundled demo runs offline after installation and writes to `seanmf-demo/`.
+It produces topics like these:
 
-- Run ```python3 vis_topic.py``` to calculate the PMI and visualize the top keywords in each topic.
+```text
+Topic 1: football team coach match goal ...
+Topic 2: space satellite rocket moon stars ...
+Topic 3: fresh pasta tomato kitchen sauce ...
+```
+
+Use `python -m seanmf` anywhere you would use `seanmf` if the command is not on
+your PATH. On systems where the Python command is `python3`, use that instead.
+
+For an isolated installation, first create and activate a virtual environment:
+
+```sh
+python -m venv .venv
+source .venv/bin/activate
+```
+
+On Windows PowerShell, activate with `.venv\Scripts\Activate.ps1`. On Debian or
+Ubuntu, a missing `venv`/`ensurepip` module may require installing the matching
+`python3-venv` system package first.
+
+## Run on your text
+
+Save UTF-8 text as `documents.txt`, **one document per line**:
+
+```text
+The spacecraft launched a satellite into orbit.
+The football team won the match with a late goal.
+The chef cooked fresh pasta with tomato sauce.
+```
+
+Use enough documents for the topics you want to discover, then run:
+
+```sh
+seanmf run documents.txt --topics 3 --output results
+```
+
+By default, SeaNMF lowercases text, extracts Unicode words, removes a small
+built-in list of English stop words, and keeps up to 2,000 words. No files or
+source code need editing. To use an existing whitespace-tokenized corpus with
+your own preprocessing, add `--tokenized`; this preserves case, punctuation, and
+stop words. For other languages, `--keep-stop-words` disables the English filter.
+Languages that require word segmentation should use an external tokenizer and
+`--tokenized`.
+
+Useful options:
+
+| Option | Default | Purpose |
+| --- | --- | --- |
+| `--topics` | `10` | Number of topics (`demo` defaults to 3) |
+| `--top-words` | `10` | Words displayed and saved per topic |
+| `--min-count` | `1` | Keep words appearing at least this many times |
+| `--max-features` | `2000` | Limit vocabulary size |
+| `--max-iter` | `100` | Maximum training iterations |
+| `--seed` | `0` | Reproducible random initialization |
+| `--model` | `seanmf` | Choose `seanmf` or ordinary `nmf` |
+| `--verbose` | off | Print solver iterations |
+
+For example:
+
+```sh
+seanmf run documents.txt --topics 5 --min-count 2 --max-iter 200
+seanmf topics results
+seanmf topics results --top-words 5 --pmi
+seanmf run --help
+```
+
+Results include:
+
+| File | Contents |
+| --- | --- |
+| `topics.txt`, `topics.json` | Top words for each topic |
+| `W.txt` | Word-topic weights: vocabulary × topics |
+| `H.txt` | Document-topic weights: documents × topics |
+| `Wc.txt` | Context-word weights, for SeaNMF only |
+| `vocab.txt` | Vocabulary in matrix row order, with token counts |
+| `doc_term_mat.txt` | Token-ID documents; repeated IDs retain word counts |
+| `metadata.json` | Model settings and corpus dimensions |
+
+Weights are nonnegative and are not probabilities. Blank lines keep their
+document positions. Running again with the same output directory replaces the
+generated files, so use a different `--output` to keep separate runs.
+
+The original solvers use dense matrices. SeaNMF's word-context matrix grows
+quadratically with vocabulary size; a single 2,000 × 2,000 float64 matrix uses
+about 32 MB, and training needs several matrices. Reduce `--max-features` for
+limited memory or use a smaller corpus. This implementation is intended for
+small to medium corpora.
+
+## Use from Python
+
+```python
+from seanmf import SeaNMF
+
+documents = [
+    "space satellite rocket moon",
+    "rocket astronauts orbit satellite",
+    "football team match goal",
+    "football coach team stadium",
+]
+
+model = SeaNMF(n_topics=2, random_state=0)
+document_topics = model.fit_transform(documents)
+print(model.get_topics(n_words=4))
+model.save("results")
+```
+
+`document_topics` has shape `(n_documents, n_topics)`, `model.components_` has
+shape `(n_topics, n_words)`, and `model.vocabulary_` gives the word order.
+`fit()` returns the fitted model. The package trains on the supplied corpus;
+inference for new documents is not implemented.
+
+The original low-level `SeaNMFL1` and `NMF` classes remain available from
+`seanmf` and `seanmf.model` for callers who already have matrices.
+
+## Prepared data and original scripts
+
+To prepare once and train separately:
+
+```sh
+seanmf prepare documents.txt --output prepared
+seanmf train --corpus-file prepared/doc_term_mat.txt --vocab-file prepared/vocab.txt --topics 3 --output results
+```
+
+Prepared corpus files contain zero-based vocabulary IDs separated by whitespace,
+one document per line. Vocabulary files contain one word per line, optionally
+followed by its count. Every ID must refer to a vocabulary row.
+
+The original repository scripts still work after installation, including their
+underscore-style arguments:
+
+```sh
+python data_process.py --text_file data/data.txt
+python train.py --n_topics 20 --output results
+python vis_topic.py --par_file results/W.txt
+```
+
+`data_process.py` retains the original **strictly greater than** frequency
+threshold (`--vocab_min_count 3` keeps counts of 4 or more). The new CLI's
+`--min-count` is inclusive. Importing the scripts no longer starts training or
+parses command-line arguments.
+
+## Local development
+
+```sh
+python -m pip install -e .
+python -m unittest discover -s tests -v
+```
+
+Build distributable artifacts with the standard Python packaging tools described
+in the [Python Packaging User Guide](https://packaging.python.org/en/latest/guides/writing-pyproject-toml/):
+
+```sh
+python -m pip install build twine
+python -m build
+python -m twine check dist/*
+```
+
+## Paper and license
+
+Tian Shi, Kyeongpil Kang, Jaegul Choo, and Chandan K. Reddy.
+"Short-Text Topic Modeling via Non-negative Matrix Factorization Enriched with
+Local Word-Context Correlations." WWW 2018, Lyon, France.
+[Paper](http://dmkd.cs.vt.edu/papers/WWW18.pdf).
+
+Licensed under [GPL v3](LICENSE).

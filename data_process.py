@@ -11,15 +11,21 @@ def main(argv=None):
     parser.add_argument("--corpus_file", default="data/doc_term_mat.txt")
     parser.add_argument("--vocab_file", default="data/vocab.txt")
     parser.add_argument("--vocab_max_size", type=int, default=10000)
-    parser.add_argument("--vocab_min_count", type=int, default=3,
-                        help="keep words occurring strictly more than this count (legacy behavior)")
+    parser.add_argument(
+        "--vocab_min_count",
+        type=int,
+        default=3,
+        help="keep words occurring strictly more than this count (legacy behavior)",
+    )
     args = parser.parse_args(argv)
     try:
         if args.vocab_min_count < 0:
             raise ValueError("vocab_min_count must be nonnegative")
         docs, vocabulary, counts = prepare_documents(
-            read_text(args.text_file), min_count=args.vocab_min_count + 1,
-            max_features=args.vocab_max_size, tokenized=True,
+            read_text(args.text_file),
+            min_count=args.vocab_min_count + 1,
+            max_features=args.vocab_max_size,
+            tokenized=True,
         )
         write_prepared(docs, vocabulary, counts, args.corpus_file, args.vocab_file)
     except (OSError, ValueError) as exc:

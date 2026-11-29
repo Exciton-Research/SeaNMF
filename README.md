@@ -9,14 +9,22 @@ the model, and saves readable topics in one command.
 Requires **Python 3.10 or newer**. NumPy is the only runtime dependency and is
 installed automatically. No GPU, language model, or tokenizer download is needed.
 
-Install directly from this repository:
+Create an isolated environment, activate it, and install:
 
 ```sh
+python -m venv .venv
+source .venv/bin/activate
 python -m pip install "git+https://github.com/Exciton-Research/SeaNMF.git"
 seanmf demo
 ```
 
-Or, from a downloaded or cloned copy:
+On Windows PowerShell, use `.venv\Scripts\Activate.ps1` for activation. On systems
+where the Python command is `python3`, use that instead. On Debian or Ubuntu, a
+missing `venv`/`ensurepip` module may require the matching `python3-venv` system
+package first. Installing from GitHub requires Git.
+
+If you already downloaded or cloned the repository, run this inside it instead
+of the GitHub install command:
 
 ```sh
 python -m pip install .
@@ -34,17 +42,6 @@ Topic 3: fresh pasta tomato kitchen sauce ...
 
 Use `python -m seanmf` anywhere you would use `seanmf` if the command is not on
 your PATH. On systems where the Python command is `python3`, use that instead.
-
-For an isolated installation, first create and activate a virtual environment:
-
-```sh
-python -m venv .venv
-source .venv/bin/activate
-```
-
-On Windows PowerShell, activate with `.venv\Scripts\Activate.ps1`. On Debian or
-Ubuntu, a missing `venv`/`ensurepip` module may require installing the matching
-`python3-venv` system package first.
 
 ## Run on your text
 
@@ -82,6 +79,7 @@ Useful options:
 | `--seed` | `0` | Reproducible random initialization |
 | `--model` | `seanmf` | Choose `seanmf` or ordinary `nmf` |
 | `--verbose` | off | Print solver iterations |
+| `--overwrite` | off | Explicitly replace existing generated files |
 
 For example:
 
@@ -105,8 +103,10 @@ Results include:
 | `metadata.json` | Model settings and corpus dimensions |
 
 Weights are nonnegative and are not probabilities. Blank lines keep their
-document positions. Running again with the same output directory replaces the
-generated files, so use a different `--output` to keep separate runs.
+document positions. Existing results are protected by default. Use a different
+`--output` to keep separate runs, or add `--overwrite` to replace generated files.
+Unrelated files in the directory are retained. Files are serialized in a staging
+directory before replacement; concurrent runs should use separate output paths.
 
 The original solvers use dense matrices. SeaNMF's word-context matrix grows
 quadratically with vocabulary size; a single 2,000 × 2,000 float64 matrix uses
@@ -134,11 +134,19 @@ model.save("results")
 
 `document_topics` has shape `(n_documents, n_topics)`, `model.components_` has
 shape `(n_topics, n_words)`, and `model.vocabulary_` gives the word order.
-`fit()` returns the fitted model. The package trains on the supplied corpus;
+`model.n_iter_` reports completed iterations and `model.loss_` gives the final
+objective value. `fit()` returns the fitted model. Use
+`model.save("results", overwrite=True)` to replace a previous run. The package
+trains on the supplied corpus;
 inference for new documents is not implemented.
 
 The original low-level `SeaNMFL1` and `NMF` classes remain available from
 `seanmf` and `seanmf.model` for callers who already have matrices.
+Initial factor arrays are copied and validated. Seeded initialization retains
+the original solver's random sequence without changing NumPy's global state.
+Library progress uses the `seanmf.model` logger when `verbose=True`; configure
+logging in your application to display it. The CLI's `--verbose` sends progress
+to stderr. Importing the package does not configure the root logger.
 
 ## Prepared data and original scripts
 
@@ -158,7 +166,7 @@ underscore-style arguments:
 
 ```sh
 python data_process.py --text_file data/data.txt
-python train.py --n_topics 20 --output results
+python train.py --n_topics 20 --output results --overwrite
 python vis_topic.py --par_file results/W.txt
 ```
 
@@ -167,10 +175,15 @@ threshold (`--vocab_min_count 3` keeps counts of 4 or more). The new CLI's
 `--min-count` is inclusive. Importing the scripts no longer starts training or
 parses command-line arguments.
 
-## Local development
+## Local development and validation
+
+The package uses a `src/` layout: install it before running tests or the original
+scripts. In an activated virtual environment:
 
 ```sh
-python -m pip install -e .
+python -m pip install -e ".[dev]"
+python -m ruff check .
+python -m ruff format --check .
 python -m unittest discover -s tests -v
 ```
 
@@ -178,10 +191,20 @@ Build distributable artifacts with the standard Python packaging tools described
 in the [Python Packaging User Guide](https://packaging.python.org/en/latest/guides/writing-pyproject-toml/):
 
 ```sh
-python -m pip install build twine
 python -m build
-python -m twine check dist/*
+python -m twine check dist/seanmf-0.2.1*
+python scripts/check_install.py dist/seanmf-0.2.1-py3-none-any.whl
 ```
+
+The install check creates a temporary virtual environment, installs the wheel
+and its dependencies, and verifies the API, console command, bundled demo, and
+`python -m seanmf` from outside the checkout. It also checks that package metadata
+and the runtime version agree. Use `--wheelhouse DIR` for offline dependencies.
+These checks run locally; the repository does not use workflow files.
+
+The version is defined once in `src/seanmf/_version.py`. The distribution includes
+the demo and type information; research datasets and saved matrices stay outside
+the installed package.
 
 ## Paper and license
 

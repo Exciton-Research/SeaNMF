@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "seanmf"
-version = "0.2.0"
+dynamic = ["version"]
 description = "Short-text topic modeling with semantic-assisted nonnegative matrix factorization"
 readme = "README.md"
 requires-python = ">=3.10"
@@ -17,6 +17,9 @@ classifiers = [
     "Topic :: Scientific/Engineering :: Artificial Intelligence",
 ]
 
+[project.optional-dependencies]
+dev = ["build>=1.2", "pip>=23", "ruff>=0.9", "twine>=6"]
+
 [project.urls]
 Repository = "https://github.com/Exciton-Research/SeaNMF"
 Issues = "https://github.com/Exciton-Research/SeaNMF/issues"
@@ -24,8 +27,20 @@ Issues = "https://github.com/Exciton-Research/SeaNMF/issues"
 [project.scripts]
 seanmf = "seanmf.cli:main"
 
-[tool.setuptools]
-packages = ["seanmf"]
+[tool.setuptools.packages.find]
+where = ["src"]
+include = ["seanmf*"]
+namespaces = false
+
+[tool.setuptools.dynamic]
+version = {attr = "seanmf._version.__version__"}
 
 [tool.setuptools.package-data]
-seanmf = ["demo.txt"]
+seanmf = ["demo.txt", "py.typed"]
+
+[tool.ruff]
+target-version = "py310"
+line-length = 100
+
+[tool.ruff.lint]
+select = ["E4", "E7", "E9", "F", "I", "B"]

@@ -1,1 +1,4 @@
 include data_process.py model.py train.py utils.py vis_topic.py
+recursive-include scripts *.py
+recursive-include tests *.py
+global-exclude *.py[cod]

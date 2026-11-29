@@ -1,11 +1,12 @@
 """Text preparation and the original vocabulary/token-ID file formats."""
 
+import re
 from collections import Counter
 from pathlib import Path
-import re
 
 import numpy as np
 
+from ._validation import positive_integer
 
 # A deliberately small English list. Use remove_stop_words=False for other
 # languages or tokenized=True to retain an existing preprocessing pipeline.
@@ -19,14 +20,9 @@ STOP_WORDS = frozenset(
 WORD = re.compile(r"[^\W\d_]+(?:['’][^\W\d_]+)*", re.UNICODE)
 
 
-def positive_integer(value, name):
-    if isinstance(value, (bool, np.bool_)) or not isinstance(value, (int, np.integer)) or value < 1:
-        raise ValueError(f"{name} must be a positive integer")
-    return int(value)
-
-
-def prepare_documents(documents, *, min_count=1, max_features=2000,
-                      tokenized=False, remove_stop_words=True):
+def prepare_documents(
+    documents, *, min_count=1, max_features=2000, tokenized=False, remove_stop_words=True
+):
     """Return token-ID documents, alphabetic vocabulary, and token counts.
 
     min_count is inclusive. Empty documents retain their position in the output.
@@ -100,7 +96,7 @@ def write_prepared(docs, vocabulary, counts, corpus_file, vocab_file):
         "".join(" ".join(map(str, row)) + "\n" for row in docs), encoding="utf-8"
     )
     vocab_file.write_text(
-        "".join(f"{word} {count}\n" for word, count in zip(vocabulary, counts)),
+        "".join(f"{word} {count}\n" for word, count in zip(vocabulary, counts, strict=True)),
         encoding="utf-8",
     )
 
@@ -111,8 +107,14 @@ def validate_docs(docs, n_terms):
     has_tokens = False
     for number, row in enumerate(docs, 1):
         for index in row:
-            if not isinstance(index, (int, np.integer)) or not 0 <= index < n_terms:
-                raise ValueError(f"document {number}: token IDs must be between 0 and {n_terms - 1}")
+            if (
+                isinstance(index, (bool, np.bool_))
+                or not isinstance(index, (int, np.integer))
+                or not 0 <= index < n_terms
+            ):
+                raise ValueError(
+                    f"document {number}: token IDs must be between 0 and {n_terms - 1}"
+                )
             has_tokens = True
     if not has_tokens:
         raise ValueError("the corpus contains no known words")
@@ -160,6 +162,9 @@ def calculate_PMI(matrix, indices):
     for i, first in enumerate(indices):
         for second in indices[:i]:
             count = matrix[first, second]
-            scores.append(float(np.log(count * total / marginal[first] / marginal[second]))
-                          if count > 0 else 0.0)
+            scores.append(
+                float(np.log(count * total / marginal[first] / marginal[second]))
+                if count > 0
+                else 0.0
+            )
     return float(np.mean(scores))

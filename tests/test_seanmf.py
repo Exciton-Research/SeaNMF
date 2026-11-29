@@ -1,24 +1,31 @@
 """Regression checks for text preparation, model use, and public CLI workflows."""
 
-from contextlib import redirect_stderr, redirect_stdout
 import importlib
 import io
 import json
-from pathlib import Path
+import logging
 import subprocess
 import sys
 import tempfile
 import unittest
+from contextlib import redirect_stderr, redirect_stdout
+from pathlib import Path
+from unittest.mock import patch
 
 import numpy as np
 
-from seanmf import SeaNMF
+from seanmf import NMF, SeaNMF, SeaNMFL1
 from seanmf.cli import main, show_topics
 from seanmf.data import (
-    calculate_PMI, cooccurrence, positive_pmi, prepare_documents, read_docs,
-    read_text, read_vocab, write_prepared,
+    calculate_PMI,
+    cooccurrence,
+    positive_pmi,
+    prepare_documents,
+    read_docs,
+    read_text,
+    read_vocab,
+    write_prepared,
 )
-
 
 DOCUMENTS = [
     "space rocket moon satellite",
@@ -72,10 +79,15 @@ class DataTests(unittest.TestCase):
         for first in range(4):
             for second in range(4):
                 if expected[first, second] > 0:
-                    expected_ppmi[first, second] = max(0, np.log(
-                        expected[first, second] * expected.sum()
-                        / expected[first].sum() / expected[:, second].sum()
-                    ))
+                    expected_ppmi[first, second] = max(
+                        0,
+                        np.log(
+                            expected[first, second]
+                            * expected.sum()
+                            / expected[first].sum()
+                            / expected[:, second].sum()
+                        ),
+                    )
         with np.errstate(all="raise"):
             np.testing.assert_allclose(positive_pmi(actual), expected_ppmi)
             self.assertTrue(np.isfinite(positive_pmi(np.zeros((2, 2)))).all())
@@ -116,8 +128,9 @@ class ModelTests(unittest.TestCase):
                 one = SeaNMF(n_topics=2, model=algorithm, max_iter=1).fit(DOCUMENTS)
                 many = SeaNMF(n_topics=2, model=algorithm, max_iter=30).fit(DOCUMENTS)
                 vocabulary = one.vocabulary_
-                matrix = np.array([[doc.lower().split().count(word) for word in vocabulary]
-                                   for doc in DOCUMENTS])
+                matrix = np.array(
+                    [[doc.lower().split().count(word) for word in vocabulary] for doc in DOCUMENTS]
+                )
                 initial = np.linalg.norm(matrix - one.document_topics_ @ one.components_)
                 final = np.linalg.norm(matrix - many.document_topics_ @ many.components_)
                 self.assertLess(final, initial)
@@ -131,8 +144,11 @@ class ModelTests(unittest.TestCase):
             SeaNMF(n_topics=1).fit(["rocket"]).save(folder)
             output = io.StringIO()
             with redirect_stdout(output):
-                show_topics(Path(folder) / "W.txt", Path(folder) / "vocab.txt",
-                            corpus_file=Path(folder) / "doc_term_mat.txt")
+                show_topics(
+                    Path(folder) / "W.txt",
+                    Path(folder) / "vocab.txt",
+                    corpus_file=Path(folder) / "doc_term_mat.txt",
+                )
             self.assertIn("Topic 1", output.getvalue())
             self.assertIn("PMI=0.0000", output.getvalue())
 
@@ -149,14 +165,23 @@ class ModelTests(unittest.TestCase):
             )
             np.testing.assert_array_equal(repeated.components_, model.components_)
             self.assertTrue((output / "Wc.txt").exists())
-            SeaNMF(n_topics=2, model="nmf").fit(DOCUMENTS).save(output)
+            SeaNMF(n_topics=2, model="nmf").fit(DOCUMENTS).save(output, overwrite=True)
             self.assertFalse((output / "Wc.txt").exists())
 
     def test_validation_before_training(self):
-        for options in ({"n_topics": 0}, {"n_topics": True}, {"max_iter": -1},
-                        {"max_err": float("nan")}, {"alpha": -1}, {"beta": float("inf")},
-                        {"random_state": -1}, {"random_state": 2**32},
-                        {"min_count": 0}, {"max_features": 0}, {"model": "other"}):
+        for options in (
+            {"n_topics": 0},
+            {"n_topics": True},
+            {"max_iter": -1},
+            {"max_err": float("nan")},
+            {"alpha": -1},
+            {"beta": float("inf")},
+            {"random_state": -1},
+            {"random_state": 2**32},
+            {"min_count": 0},
+            {"max_features": 0},
+            {"model": "other"},
+        ):
             with self.subTest(options=options), self.assertRaises(ValueError):
                 SeaNMF(**options)
         for docs in ([[2]], [[-1]], [[]], []):
@@ -164,6 +189,86 @@ class ModelTests(unittest.TestCase):
                 SeaNMF().fit_prepared(docs, ["a", "b"])
         with self.assertRaisesRegex(ValueError, "fit the model"):
             SeaNMF().get_topics()
+
+    def test_saved_results_are_protected_and_unrelated_files_survive_overwrite(self):
+        model = SeaNMF(n_topics=2).fit(DOCUMENTS)
+        with tempfile.TemporaryDirectory() as folder:
+            output = model.save(folder)
+            note = output / "notes.txt"
+            note.write_text("keep this", encoding="utf-8")
+            original = {path.name: path.read_bytes() for path in output.iterdir()}
+            with self.assertRaisesRegex(FileExistsError, "overwrite"):
+                SeaNMF(n_topics=1).fit(DOCUMENTS).save(output)
+            self.assertEqual(original, {path.name: path.read_bytes() for path in output.iterdir()})
+            SeaNMF(n_topics=1).fit(DOCUMENTS).save(output, overwrite=True)
+            self.assertEqual(note.read_text(encoding="utf-8"), "keep this")
+            self.assertEqual(json.loads((output / "metadata.json").read_text())["n_topics"], 1)
+
+    def test_serialization_failure_does_not_modify_existing_results(self):
+        model = SeaNMF(n_topics=2).fit(DOCUMENTS)
+        with tempfile.TemporaryDirectory() as folder:
+            output = model.save(folder)
+            original = {path.name: path.read_bytes() for path in output.iterdir()}
+            existing_staging = set(output.parent.glob(".seanmf-*"))
+            with patch("seanmf.api.json.dumps", side_effect=ValueError("serialization failed")):
+                with self.assertRaisesRegex(ValueError, "serialization failed"):
+                    model.save(output, overwrite=True)
+            self.assertEqual(original, {path.name: path.read_bytes() for path in output.iterdir()})
+            self.assertEqual(set(output.parent.glob(".seanmf-*")), existing_staging)
+
+    def test_output_directory_collision_is_detected_before_any_replacement(self):
+        model = SeaNMF(n_topics=2).fit(DOCUMENTS)
+        with tempfile.TemporaryDirectory() as folder:
+            output = Path(folder)
+            (output / "W.txt").write_text("existing", encoding="utf-8")
+            (output / "metadata.json").mkdir()
+            with self.assertRaises(IsADirectoryError):
+                model.save(output, overwrite=True)
+            self.assertEqual((output / "W.txt").read_text(), "existing")
+
+    def test_prepared_metadata_does_not_claim_text_preprocessing(self):
+        model = SeaNMF(n_topics=1).fit_prepared([[0, 1]], ["Moon", "Rocket"])
+        with tempfile.TemporaryDirectory() as folder:
+            model.save(folder)
+            metadata = json.loads((Path(folder) / "metadata.json").read_text())
+            self.assertIsNone(metadata["preprocessing"])
+            self.assertGreater(metadata["n_iter"], 0)
+            self.assertTrue(np.isfinite(metadata["loss"]))
+
+    def test_library_progress_uses_logging_and_keeps_root_configuration(self):
+        root = logging.getLogger()
+        handlers, level = list(root.handlers), root.level
+        stdout = io.StringIO()
+        with redirect_stdout(stdout), self.assertLogs("seanmf.model", level="INFO") as logs:
+            SeaNMF(n_topics=2, verbose=True).fit(DOCUMENTS)
+        self.assertEqual(stdout.getvalue(), "")
+        self.assertTrue(any("Step=" in message for message in logs.output))
+        self.assertEqual(root.handlers, handlers)
+        self.assertEqual(root.level, level)
+
+    def test_lowlevel_initialization_does_not_modify_caller_arrays(self):
+        matrix = np.array([[2.0, 1.0], [1.0, 3.0]])
+        context = np.eye(2)
+        word = np.array([[1.0, 2.0], [3.0, 4.0]])
+        document = np.array([[4.0, 3.0], [2.0, 1.0]])
+        copies = [array.copy() for array in (matrix, context, word, document)]
+        NMF(matrix, IW=word, IH=document, rand_init=False, n_topic=2, max_iter=2)
+        SeaNMFL1(
+            matrix, context, IW1=word, IW2=word, IH=document, rand_init=False, n_topic=2, max_iter=2
+        )
+        for actual, original in zip((matrix, context, word, document), copies, strict=True):
+            np.testing.assert_array_equal(actual, original)
+
+    def test_lowlevel_invalid_inputs_have_clear_errors(self):
+        for invalid in ([], [1, 2], [[-1]], [[float("nan")]]):
+            with self.subTest(matrix=invalid), self.assertRaises(ValueError):
+                NMF(invalid)
+        with self.assertRaisesRegex(ValueError, "shape"):
+            SeaNMFL1(np.ones((2, 3)), np.ones((3, 3)))
+        with self.assertRaisesRegex(ValueError, "zero columns"):
+            NMF(
+                np.ones((2, 2)), IW=np.zeros((2, 1)), IH=np.ones((2, 1)), n_topic=1, rand_init=False
+            )
 
 
 class CLITests(unittest.TestCase):
@@ -187,19 +292,34 @@ class CLITests(unittest.TestCase):
             text.write_text("\n".join(DOCUMENTS), encoding="utf-8")
             self.invoke("run", text, "--topics", 2, "--output", folder / "direct")
             self.invoke("prepare", text, "--output", folder / "prepared")
-            self.invoke("train", "--corpus_file", folder / "prepared/doc_term_mat.txt",
-                        "--vocab_file", folder / "prepared/vocab.txt", "--n_topics", 2,
-                        "--fix_seed", "True", "--output", folder / "trained")
-            np.testing.assert_array_equal(np.loadtxt(folder / "direct/W.txt"),
-                                          np.loadtxt(folder / "trained/W.txt"))
+            self.invoke(
+                "train",
+                "--corpus_file",
+                folder / "prepared/doc_term_mat.txt",
+                "--vocab_file",
+                folder / "prepared/vocab.txt",
+                "--n_topics",
+                2,
+                "--fix_seed",
+                "True",
+                "--output",
+                folder / "trained",
+            )
+            np.testing.assert_array_equal(
+                np.loadtxt(folder / "direct/W.txt"), np.loadtxt(folder / "trained/W.txt")
+            )
 
     def test_cli_errors_do_not_emit_tracebacks_or_partial_results(self):
         with tempfile.TemporaryDirectory() as folder:
             folder = Path(folder)
             text = folder / "empty.txt"
             text.write_text("the and to", encoding="utf-8")
-            for arguments in (["run", str(text)], ["run", str(folder / "missing")],
-                              ["demo", "--topics", "0"], ["demo", "--alpha", "nan"]):
+            for arguments in (
+                ["run", str(text)],
+                ["run", str(folder / "missing")],
+                ["demo", "--topics", "0"],
+                ["demo", "--alpha", "nan"],
+            ):
                 stderr = io.StringIO()
                 with redirect_stderr(stderr), self.assertRaises(SystemExit) as error:
                     main([*arguments, "--output", str(folder / "out")])
@@ -210,7 +330,9 @@ class CLITests(unittest.TestCase):
     def test_legacy_scripts_are_import_safe(self):
         process = subprocess.run(
             [sys.executable, "-c", "import train, data_process, vis_topic, model, utils"],
-            cwd=Path(__file__).resolve().parents[1], text=True, capture_output=True,
+            cwd=Path(__file__).resolve().parents[1],
+            text=True,
+            capture_output=True,
         )
         self.assertEqual(process.returncode, 0, process.stderr)
         self.assertEqual(process.stdout, "")
@@ -222,10 +344,57 @@ class CLITests(unittest.TestCase):
             text = folder / "input"
             text.write_text("Keep Keep Keep Drop Drop", encoding="utf-8")
             with redirect_stdout(io.StringIO()):
-                legacy.main(["--text_file", str(text), "--vocab_min_count", "2",
-                             "--corpus_file", str(folder / "corpus"),
-                             "--vocab_file", str(folder / "vocab")])
+                legacy.main(
+                    [
+                        "--text_file",
+                        str(text),
+                        "--vocab_min_count",
+                        "2",
+                        "--corpus_file",
+                        str(folder / "corpus"),
+                        "--vocab_file",
+                        str(folder / "vocab"),
+                    ]
+                )
             self.assertEqual(read_vocab(folder / "vocab"), ["Keep"])
+
+    def test_cli_refuses_existing_results_before_training(self):
+        with tempfile.TemporaryDirectory() as folder:
+            self.invoke("demo", "--output", folder)
+            with patch("seanmf.cli.SeaNMF.fit") as fit:
+                with redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as error:
+                    main(["demo", "--output", folder])
+                self.assertEqual(error.exception.code, 2)
+                fit.assert_not_called()
+            self.invoke("demo", "--output", folder, "--overwrite")
+
+    def test_prepare_requires_explicit_overwrite(self):
+        with tempfile.TemporaryDirectory() as folder:
+            folder = Path(folder)
+            text = folder / "text"
+            text.write_text("rocket moon", encoding="utf-8")
+            self.invoke("prepare", text, "--output", folder / "prepared")
+            with redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+                main(["prepare", str(text), "--output", str(folder / "prepared")])
+            self.invoke("prepare", text, "--output", folder / "prepared", "--overwrite")
+
+    def test_verbose_cli_writes_progress_to_stderr_and_restores_logging(self):
+        logger = logging.getLogger("seanmf")
+        handlers, level, propagate = list(logger.handlers), logger.level, logger.propagate
+        with tempfile.TemporaryDirectory() as folder, redirect_stderr(io.StringIO()) as stderr:
+            output = self.invoke("demo", "--output", folder, "--verbose")
+        self.assertIn("Step=", stderr.getvalue())
+        self.assertNotIn("Step=", output)
+        self.assertEqual(logger.handlers, handlers)
+        self.assertEqual(logger.level, level)
+        self.assertEqual(logger.propagate, propagate)
+
+    def test_keyboard_interrupt_has_no_traceback(self):
+        with tempfile.TemporaryDirectory() as folder:
+            with patch("seanmf.cli.SeaNMF.fit", side_effect=KeyboardInterrupt):
+                with redirect_stderr(io.StringIO()) as stderr:
+                    self.assertEqual(main(["demo", "--output", folder]), 130)
+            self.assertIn("interrupted", stderr.getvalue())
 
 
 if __name__ == "__main__":
